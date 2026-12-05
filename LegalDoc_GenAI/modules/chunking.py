@@ -1,3 +1,4 @@
+# modules/chunking.py
 from pathlib import Path
 from typing import List
 import docx
@@ -39,37 +40,12 @@ def load_file_to_text(filepath: str) -> str:
     if ext == ".pdf":
         return load_pdf(path)
 
-def chunk_text(text: str, chunk_size: int = 800, chunk_overlap: int = 150) -> List[str]:
-    """
-    Optimized chunking for Google GenAI embeddings:
-    - Reduced chunk_size to 800 (from 1000) to stay well within token limits
-    - Reduced overlap to 150 to minimize redundancy
-    """
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size, 
-        chunk_overlap=chunk_overlap,
-        # Add separators optimized for better semantic chunking
-        separators=["\n\n", "\n", ". ", "! ", "? ", ", ", " ", ""]
-    )
+def chunk_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> List[str]:
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     chunks = splitter.split_text(text)
-    
-    # Filter out very small chunks that might not be meaningful
-    chunks = [chunk for chunk in chunks if len(chunk.strip()) > 50]
-    
     return chunks
 
-def file_to_chunks(filepath: str, chunk_size: int = 800, chunk_overlap: int = 150):
-    """
-    Convert file to chunks optimized for Google GenAI embeddings
-    """
+def file_to_chunks(filepath: str, chunk_size: int = 1000, chunk_overlap: int = 200):
     text = load_file_to_text(filepath)
     chunks = chunk_text(text, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-    
-    print(f"Generated {len(chunks)} chunks with average length: {sum(len(c) for c in chunks) // len(chunks) if chunks else 0}")
-    
-    # Log any chunks that might be problematic
-    long_chunks = [i for i, chunk in enumerate(chunks) if len(chunk) > 1500]
-    if long_chunks:
-        print(f"Warning: {len(long_chunks)} chunks are longer than 1500 characters and may exceed token limits")
-    
     return chunks

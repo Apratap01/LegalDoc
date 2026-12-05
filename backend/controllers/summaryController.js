@@ -80,8 +80,8 @@ export async function summarizeDocument(req, res) {
     );
 
     await pool.query(
-      `UPDATE docs SET risk_factor = $1 WHERE id = $1`,
-      [risk_factor]
+      `UPDATE docs SET risk_factor = $1 WHERE id = $2`,
+      [risk_factor, docId]
     );
 
     res.status(200).json(finalRes.rows[0].summary);

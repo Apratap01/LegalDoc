@@ -115,7 +115,65 @@ async def chat_with_docs(request: ChatRequest):
         "chat_history": session_data["chat_history"]
     }
 
-# --- Summarize and extract date endpoints remain unchanged ---
+
+@app.post("/summarize/", response_model=SummaryResponse)
+async def summarize_document(file: UploadFile = File(...), language: str = Form(...)):
+    # ... (no change, existing code for summarization) ...
+    file_location = f"temp/{file.filename}"
+    Path(file_location).parent.mkdir(parents=True, exist_ok=True)
+    
+    try:
+        with open(file_location, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        document_content = extract_text_from_pdf(file_location)
+        if not document_content:
+            raise HTTPException(status_code=400, detail="Could not extract text from the document.")
+
+        summary_result: LegalDocSummary = generate_document_summary(document_content, language, GOOGLE_API_KEY)
+        
+        logger.info("--- Document Summary ---")
+        logger.info(summary_result.model_dump_json(indent=2))
+        
+        return SummaryResponse(
+            summary=summary_result,
+            is_summarized=False
+        )
+    except Exception as e:
+        logger.error(f"An internal error occurred: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
+    finally:
+        if os.path.exists(file_location):
+            os.remove(file_location)
+
+
+# --- New Endpoint for Date Extraction ---
+@app.post("/extract-last-date/", response_model=LastDateResponse)
+async def extract_date_from_document(file: UploadFile = File(...)):
+    """
+    Extracts the last date from a legal document.
+    """
+    file_location = f"temp/{file.filename}"
+    Path(file_location).parent.mkdir(parents=True, exist_ok=True)
+    
+    try:
+        with open(file_location, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        document_content = extract_text_from_pdf(file_location)
+        if not document_content:
+            raise HTTPException(status_code=400, detail="Could not extract text from the document.")
+
+        last_date = extract_last_date(document_content, GOOGLE_API_KEY)
+        
+        return LastDateResponse(last_date=last_date)
+    except Exception as e:
+        logger.error(f"An error occurred during date extraction: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal error occurred during date extraction.")
+    finally:
+        if os.path.exists(file_location):
+            os.remove(file_location)
+
 
 if __name__ == "__main__":
     import uvicorn

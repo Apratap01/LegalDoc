@@ -146,6 +146,9 @@ async def summarize_document(file: UploadFile = File(...), language: str = Form(
         if os.path.exists(file_location):
             os.remove(file_location)
 
+@app.get("/health")
+async def health_check():
+    return {"status": "healthy"}
 
 # --- New Endpoint for Date Extraction ---
 @app.post("/extract-last-date/", response_model=LastDateResponse)

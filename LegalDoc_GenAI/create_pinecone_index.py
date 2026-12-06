@@ -7,8 +7,8 @@ load_dotenv()
 pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
 
 pc.create_index(
-    name="legaldoc",
-    dimension=384,
+    name="legaldoc-google-3072",
+    dimension=3072,
     metric="cosine",
     spec=ServerlessSpec(
         cloud="aws",

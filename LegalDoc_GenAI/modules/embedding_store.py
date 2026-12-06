@@ -1,102 +1,143 @@
-# modules/embedding_store.py
-import os
-from dotenv import load_dotenv
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain.schema import Document
-import uuid
-import numpy as np
 
-from pinecone import Pinecone  # ServerlessSpec not needed as index already exists
+import os
+import uuid
+import math
+
+from dotenv import load_dotenv
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain.schema import Document
+from pinecone import Pinecone
 
 load_dotenv()
 
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-EMBEDDING_DIM = int(os.getenv("EMBEDDING_DIM", "384"))
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 
-# Pinecone configuration
+EMBEDDING_MODEL = os.getenv(
+    "EMBEDDING_MODEL",
+    "models/gemini-embedding-001"
+)
+
 PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
-PINECONE_INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "legaldoc")
-PINECONE_METRIC = os.getenv("PINECONE_METRIC", "cosine")
+PINECONE_INDEX_NAME = os.getenv(
+    "PINECONE_INDEX_NAME",
+    "legaldoc-google-3072"
+)
+
 USE_PINECONE = bool(PINECONE_API_KEY)
 
-# Initialize Pinecone client
-pc = Pinecone(api_key=PINECONE_API_KEY) if USE_PINECONE else None
+if not GOOGLE_API_KEY:
+    raise RuntimeError("GOOGLE_API_KEY is missing")
 
-# --- Caching the embedding model ---
-_EMBEDDING_MODEL_INSTANCE = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+if not PINECONE_API_KEY:
+    raise RuntimeError("PINECONE_API_KEY is missing")
+
+pc = Pinecone(api_key=PINECONE_API_KEY)
+
+_EMBEDDING_MODEL_INSTANCE = GoogleGenerativeAIEmbeddings(
+    model=EMBEDDING_MODEL,
+    google_api_key=GOOGLE_API_KEY,
+    output_dimensionality=3072
+)
+
 
 def get_embedding_model():
-    """Return cached embedding model instance."""
     return _EMBEDDING_MODEL_INSTANCE
 
-# ---- Pinecone helpers ----
-def init_pinecone_index(index_name: str = PINECONE_INDEX_NAME):
-    if not USE_PINECONE:
-        raise RuntimeError("Pinecone is not configured. Set PINECONE_API_KEY in .env")
+
+def init_pinecone_index(index_name=PINECONE_INDEX_NAME):
     return pc.Index(index_name)
 
-def _normalize_vector(vec):
-    arr = np.array(vec, dtype=np.float32)
-    norm = np.linalg.norm(arr)
-    if norm > 0:
-        arr = arr / norm
-    return arr.tolist()
 
-def upsert_chunks_to_pinecone(chunks, metadatas=None, index_name: str = PINECONE_INDEX_NAME, namespace: str = None, batch_size: int = 100):
-    if not USE_PINECONE:
-        raise RuntimeError("Pinecone not enabled in environment variables.")
+def normalize_vector(vec):
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm == 0:
+        return vec
+    return [float(x / norm) for x in vec]
 
+
+def upsert_chunks_to_pinecone(
+    chunks,
+    metadatas=None,
+    index_name=PINECONE_INDEX_NAME,
+    namespace=None,
+    batch_size=100
+):
     embedder = get_embedding_model()
     embeddings = embedder.embed_documents(chunks)
 
-    idx = init_pinecone_index(index_name=index_name)
-
+    idx = init_pinecone_index(index_name)
     vectors_to_upsert = []
     returned_ids = []
-    for i, emb in enumerate(embeddings):
-        chunk_id = str(uuid.uuid4())
-        if metadatas and i < len(metadatas):
-            chunk_id = str(metadatas[i].get("chunk_id", chunk_id))
 
-        metadata = metadatas[i].copy() if metadatas and i < len(metadatas) else {}
+    for i, emb in enumerate(embeddings):
+        metadata = (
+            metadatas[i].copy()
+            if metadatas and i < len(metadatas)
+            else {}
+        )
+
+        chunk_id = str(metadata.get("chunk_id", uuid.uuid4()))
         metadata["text"] = chunks[i]
         metadata["conversation_id"] = namespace
 
-        vec = _normalize_vector(emb)
-        vectors_to_upsert.append((chunk_id, vec, metadata))
+        vectors_to_upsert.append(
+            (chunk_id, normalize_vector(emb), metadata)
+        )
         returned_ids.append(chunk_id)
 
         if len(vectors_to_upsert) >= batch_size:
-            idx.upsert(vectors=vectors_to_upsert, namespace=namespace)
+            idx.upsert(
+                vectors=vectors_to_upsert,
+                namespace=namespace
+            )
             vectors_to_upsert = []
 
     if vectors_to_upsert:
-        idx.upsert(vectors=vectors_to_upsert, namespace=namespace)
+        idx.upsert(
+            vectors=vectors_to_upsert,
+            namespace=namespace
+        )
 
     return returned_ids
 
-def query_pinecone(query: str, top_k: int = 4, index_name: str = PINECONE_INDEX_NAME, namespace: str = None):
-    if not USE_PINECONE:
-        raise RuntimeError("Pinecone not enabled in environment variables.")
 
+def query_pinecone(
+    query,
+    top_k=4,
+    index_name=PINECONE_INDEX_NAME,
+    namespace=None
+):
     embedder = get_embedding_model()
-    qvec = embedder.embed_query(query) if hasattr(embedder, "embed_query") else embedder.embed_documents([query])[0]
-    qvec = _normalize_vector(qvec)
+    query_vector = embedder.embed_query(query)
+    query_vector = normalize_vector(query_vector)
 
-    idx = init_pinecone_index(index_name=index_name)
-    res = idx.query(vector=qvec, top_k=top_k, include_metadata=True, namespace=namespace)
-    matches = res.matches
+    idx = init_pinecone_index(index_name)
+
+    result = idx.query(
+        vector=query_vector,
+        top_k=top_k,
+        include_metadata=True,
+        namespace=namespace
+    )
 
     docs = []
-    for m in matches:
-        metadata = m.metadata or {}
-        text = metadata.get("text", "")
-        docs.append(Document(page_content=text, metadata=metadata))
+
+    for match in result.matches:
+        metadata = match.metadata or {}
+        docs.append(
+            Document(
+                page_content=metadata.get("text", ""),
+                metadata=metadata
+            )
+        )
+
     return docs
 
-def delete_namespace_from_pinecone(index_name: str = PINECONE_INDEX_NAME, namespace: str = None):
-    if not USE_PINECONE:
-        raise RuntimeError("Pinecone not enabled.")
-    idx = init_pinecone_index(index_name=index_name)
+
+def delete_namespace_from_pinecone(
+    index_name=PINECONE_INDEX_NAME,
+    namespace=None
+):
     if namespace:
+        idx = init_pinecone_index(index_name)
         idx.delete(delete_all=True, namespace=namespace)
